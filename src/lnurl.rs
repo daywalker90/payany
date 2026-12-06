@@ -1,7 +1,7 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Error, anyhow};
-use bitreq::Url;
+use bitreq::{Proxy, Url};
 use cln_plugin::Plugin;
 use cln_rpc::{
     ClnRpc,
@@ -33,6 +33,24 @@ fn parse_lnurl_json<T: DeserializeOwned>(body: &[u8], context: &str) -> Result<T
     serde_json::from_value(val).with_context(|| context.to_owned())
 }
 
+fn is_onion_url(url: &bitreq::Url) -> bool {
+    let host = url.base_url().trim_end_matches('.').to_ascii_lowercase();
+    host.len() > ".onion".len() && host.ends_with(".onion")
+}
+
+fn proxy_for_url<'a>(config: &'a Config, url: &bitreq::Url) -> Result<Option<&'a Proxy>, Error> {
+    if is_onion_url(url) {
+        let proxy = config.tor_proxy.as_ref().ok_or_else(|| {
+            anyhow!("LNURL: cannot fetch .onion URL without a configured CLN proxy")
+        })?;
+        Ok(Some(proxy))
+    } else if config.always_use_proxy {
+        Ok(config.tor_proxy.as_ref())
+    } else {
+        Ok(None)
+    }
+}
+
 fn is_lud01_url(url: &bitreq::Url) -> bool {
     let scheme = url.scheme();
     if scheme == "https" {
@@ -43,10 +61,7 @@ fn is_lud01_url(url: &bitreq::Url) -> bool {
     }
     let host = url.base_url();
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost"
-        || host == "127.0.0.1"
-        || host == "[::1]"
-        || (host.len() > ".onion".len() && host.ends_with(".onion"))
+    host == "localhost" || host == "127.0.0.1" || host == "[::1]" || is_onion_url(url)
 }
 
 pub async fn try_fetch_lnurl(
@@ -56,11 +71,12 @@ pub async fn try_fetch_lnurl(
     amount_msat: Amount,
     message: Option<String>,
 ) -> Result<LnurlpCallback, Error> {
+    let parsed_config_url = Url::parse(&config_url)?;
     let mut request_config = bitreq::get(config_url)
         .with_timeout(Duration::from_secs(30))
         .with_max_body_size(MAX_LNURL_BODY_SIZE)
         .with_max_redirects(MAX_LNURL_REDIRECTS);
-    if let Some(proxy) = &config.tor_proxy {
+    if let Some(proxy) = proxy_for_url(config, &parsed_config_url)? {
         request_config = request_config.with_proxy(proxy.clone());
     }
     let lnurlp_config_raw = match request_config.send_async().await {
@@ -121,7 +137,7 @@ pub async fn try_fetch_lnurl(
         .with_timeout(Duration::from_secs(30))
         .with_max_body_size(MAX_LNURL_BODY_SIZE)
         .with_max_redirects(MAX_LNURL_REDIRECTS);
-    if let Some(proxy) = &config.tor_proxy {
+    if let Some(proxy) = proxy_for_url(config, &callback_url)? {
         request_callback = request_callback.with_proxy(proxy.clone());
     }
     let callback_response_raw = request_callback.send_async().await?;
@@ -302,8 +318,39 @@ pub async fn resolve_lnurl(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_lud01_url, parse_lnurl_json};
-    use crate::structs::LnurlpCallback;
+    use super::{is_lud01_url, parse_lnurl_json, proxy_for_url};
+    use crate::structs::{Config, LnurlpCallback};
+
+    #[test]
+    fn test_proxy_for_url() {
+        let proxy = bitreq::Proxy::new_socks5("socks5h://127.0.0.1:9050").unwrap();
+        let clearnet = bitreq::Url::parse("https://service.com/.well-known/lnurlp/u").unwrap();
+        let onion =
+            bitreq::Url::parse("http://abcdefghijklmnop.onion/.well-known/lnurlp/u").unwrap();
+
+        // Hybrid node: proxy configured, always_use_proxy=false
+        let hybrid = Config {
+            tor_proxy: Some(proxy.clone()),
+            always_use_proxy: false,
+            ..Config::default()
+        };
+        assert!(proxy_for_url(&hybrid, &clearnet).unwrap().is_none());
+        assert_eq!(proxy_for_url(&hybrid, &onion).unwrap(), Some(&proxy));
+
+        // Tor-only node: proxy configured, always_use_proxy=true
+        let tor_only = Config {
+            tor_proxy: Some(proxy.clone()),
+            always_use_proxy: true,
+            ..Config::default()
+        };
+        assert_eq!(proxy_for_url(&tor_only, &clearnet).unwrap(), Some(&proxy));
+        assert_eq!(proxy_for_url(&tor_only, &onion).unwrap(), Some(&proxy));
+
+        // Clearnet-only node: no proxy -> reject .onion instead of leaking DNS
+        let no_proxy = Config::default();
+        assert!(proxy_for_url(&no_proxy, &clearnet).unwrap().is_none());
+        assert!(proxy_for_url(&no_proxy, &onion).is_err());
+    }
 
     #[test]
     fn test_parse_lnurl_json_responses() {

@@ -26,7 +26,7 @@ pub async fn check_handle_option(
             .get("value_bool")
             .ok_or_else(|| anyhow!("no value_bool in xpay_handle_pay"))?
             .as_bool()
-            .unwrap(),
+            .ok_or_else(|| anyhow!("value_bool in xpay_handle_pay is not a bool"))?,
         // Since CLN v26.12 `xpay-handle-pay` is deprecated and omitted from
         // `listconfigs` when unset while still defaulting to `true`.
         // Reaching here means `listconfigs` accepted the config name (so
@@ -53,19 +53,14 @@ pub async fn check_handle_option(
 
 pub fn get_proxy(
     plugin: &ConfiguredPlugin<PluginState, tokio::io::Stdin, tokio::io::Stdout>,
-) -> Result<Option<Proxy>, anyhow::Error> {
-    let Some(use_proxy) = plugin.configuration().always_use_proxy else {
-        return Ok(None);
-    };
-    if !use_proxy {
-        return Ok(None);
-    }
-
+) -> Result<(Option<Proxy>, bool), anyhow::Error> {
+    let always_use_proxy = plugin.configuration().always_use_proxy.unwrap_or(false);
     let Some(proxy_info) = plugin.configuration().proxy else {
-        return Ok(None);
+        return Ok((None, always_use_proxy));
     };
-    Ok(Some(Proxy::new_socks5(format!(
+    let proxy = Proxy::new_socks5(format!(
         "socks5h://{}:{}",
         proxy_info.address, proxy_info.port
-    ))?))
+    ))?;
+    Ok((Some(proxy), always_use_proxy))
 }

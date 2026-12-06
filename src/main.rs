@@ -91,7 +91,7 @@ async fn main() -> Result<(), anyhow::Error> {
         None => return Err(anyhow!("Error configuring payany!")),
     };
 
-    let proxy = match get_proxy(&confplugin) {
+    let (proxy, always_use_proxy) = match get_proxy(&confplugin) {
         Ok(p) => p,
         Err(e) => {
             return confplugin
@@ -99,7 +99,11 @@ async fn main() -> Result<(), anyhow::Error> {
                 .await;
         }
     };
-    state.config.lock().tor_proxy = proxy;
+    {
+        let mut config = state.config.lock();
+        config.tor_proxy = proxy;
+        config.always_use_proxy = always_use_proxy;
+    }
 
     match parse_pay_args(&confplugin, state.clone()).await {
         Ok(()) => (),
