@@ -376,6 +376,18 @@ def test_handle_opt(node_factory, get_plugin, pay_renepay_deprecated):  # noqa: 
     ):
         l1.rpc.call("setconfig", "xpay-handle-pay")
 
+    with pytest.raises(
+        RpcError,
+        match="Setting xpay-handle-pay to true when payany is active is blocked",
+    ):
+        l1.rpc.call("setconfig", ["xpay-handle-pay"])
+
+    with pytest.raises(
+        RpcError,
+        match="Setting xpay-handle-pay to true when payany is active is blocked",
+    ):
+        l1.rpc.call("setconfig", ["xpay-handle-pay", None])
+
     conf = l1.rpc.call("listconfigs", {"config": "xpay-handle-pay"})
     assert conf["configs"]["xpay-handle-pay"]["value_bool"] is False
 

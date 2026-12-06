@@ -180,15 +180,11 @@ fn check_setconfig(param_val: ParamValue) -> Result<(), anyhow::Error> {
     match param_val {
         ParamValue::Array(values) => {
             if let Some(f) = values.first() {
-                config = Some(f.as_str().map(std::borrow::ToOwned::to_owned)).flatten();
+                config = f.as_str().map(std::borrow::ToOwned::to_owned);
             } else {
                 return Ok(());
             }
-            if let Some(v) = values.get(1) {
-                val = Some(v.clone());
-            } else {
-                return Ok(());
-            }
+            val = values.get(1).cloned();
         }
         ParamValue::Object(map) => {
             config = map
@@ -202,7 +198,7 @@ fn check_setconfig(param_val: ParamValue) -> Result<(), anyhow::Error> {
         return Ok(());
     };
     if config.eq_ignore_ascii_case("xpay-handle-pay") {
-        let val = val.ok_or_else(|| {
+        let val = val.filter(|v| !v.is_null()).ok_or_else(|| {
             anyhow!("Setting xpay-handle-pay to true when payany is active is blocked")
         })?;
 
