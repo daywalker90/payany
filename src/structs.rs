@@ -48,6 +48,7 @@ pub struct Config {
     pub renepayargs: Vec<String>,
     pub strict_lnurl: bool,
     pub tor_proxy: Option<Proxy>,
+    pub always_use_proxy: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
