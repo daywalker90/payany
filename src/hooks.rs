@@ -148,6 +148,7 @@ fn handle_offer_message(
         return Err(anyhow!("cannot set both message and payer_note"));
     }
     let args = match paycmd {
+        Paycmd::Pay if config.xpay_handle_pay => &config.xpayargs,
         Paycmd::Pay => &config.payargs,
         Paycmd::Xpay => &config.xpayargs,
         Paycmd::Renepay => &config.renepayargs,
@@ -158,7 +159,10 @@ fn handle_offer_message(
             use `xpay` to support it"
         ));
     }
-    let message = params.remove("message").unwrap();
+    let message = match params.remove("message").unwrap() {
+        serde_json::Value::Number(number) => serde_json::Value::String(number.to_string()),
+        other => other,
+    };
     params.insert("payer_note".to_owned(), message);
     Ok(())
 }
