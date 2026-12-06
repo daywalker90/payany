@@ -71,18 +71,14 @@ pub fn get_startup_options(
     if let Some(handle) = plugin.option_str(OPT_PAYANY_STRICT_LNURL)? {
         check_option(&mut config, OPT_PAYANY_STRICT_LNURL, &handle)?;
     }
-    if config.budget_amount_msat.is_some() || config.budget_per.is_some() {
-        if config.budget_amount_msat.is_some() && config.budget_per.is_some() {
-            log::info!(
-                "Budget set to {}msat every {}seconds",
-                config.budget_amount_msat.unwrap().msat(),
-                config.budget_per.unwrap()
-            );
-        } else {
-            return Err(anyhow!("Incomplete Budget options!"));
+    match (config.budget_amount_msat, config.budget_per) {
+        (Some(amt), Some(per)) => {
+            log::info!("Budget set to {}msat every {}seconds", amt.msat(), per);
         }
-    } else {
-        log::info!("No Budget set!");
+        (None, None) => {
+            log::info!("No Budget set!");
+        }
+        _ => return Err(anyhow!("Incomplete Budget options!")),
     }
 
     Ok(())
@@ -409,6 +405,17 @@ pub fn get_maxfee(
     }
 }
 
+fn parse_help_args(command_line: &str, cmd_name: &str) -> Vec<String> {
+    let mut args: Vec<String> = command_line
+        .split_whitespace()
+        .filter(|arg| !arg.eq(&cmd_name) && !arg.eq(&"(DEPRECATED!)"))
+        .map(|arg| arg.trim_start_matches('[').trim_end_matches(']').to_owned())
+        .filter(|arg| !arg.is_empty())
+        .collect();
+    args.push("message".to_owned());
+    args
+}
+
 #[allow(clippy::similar_names)]
 pub async fn parse_pay_args(
     plugin: &ConfiguredPlugin<PluginState, tokio::io::Stdin, tokio::io::Stdout>,
@@ -432,12 +439,18 @@ pub async fn parse_pay_args(
         }
     };
 
-    let help_xpay = rpc
+    let help_xpay = match rpc
         .call_typed(&HelpRequest {
             command: Some("xpay".to_owned()),
         })
-        .await?
-        .help;
+        .await
+    {
+        Ok(r) => r.help,
+        Err(e) => {
+            log::info!("`xpay` command not available, not intercepting it: {e}");
+            Vec::new()
+        }
+    };
 
     let help_renepay = match rpc
         .call_typed(&HelpRequest {
@@ -455,45 +468,15 @@ pub async fn parse_pay_args(
     let mut config = state.config.lock();
 
     if let Some(hp) = help_pay.first() {
-        for arg in hp.command.split(' ') {
-            if arg.eq("pay") || arg.eq("(DEPRECATED!)") {
-                continue;
-            }
-            if arg.starts_with('[') {
-                config.payargs.push(arg[1..arg.len() - 1].to_owned());
-            } else {
-                config.payargs.push(arg.to_owned());
-            }
-        }
-        config.payargs.push("message".to_owned());
+        config.payargs = parse_help_args(&hp.command, "pay");
     }
 
     if let Some(hxp) = help_xpay.first() {
-        for arg in hxp.command.split(' ') {
-            if arg.eq("xpay") || arg.eq("(DEPRECATED!)") {
-                continue;
-            }
-            if arg.starts_with('[') {
-                config.xpayargs.push(arg[1..arg.len() - 1].to_owned());
-            } else {
-                config.xpayargs.push(arg.to_owned());
-            }
-        }
-        config.xpayargs.push("message".to_owned());
+        config.xpayargs = parse_help_args(&hxp.command, "xpay");
     }
 
     if let Some(hrp) = help_renepay.first() {
-        for arg in hrp.command.split(' ') {
-            if arg.eq("renepay") || arg.eq("(DEPRECATED!)") {
-                continue;
-            }
-            if arg.starts_with('[') {
-                config.renepayargs.push(arg[1..arg.len() - 1].to_owned());
-            } else {
-                config.renepayargs.push(arg.to_owned());
-            }
-        }
-        config.renepayargs.push("message".to_owned());
+        config.renepayargs = parse_help_args(&hrp.command, "renepay");
     }
 
     if plugin
