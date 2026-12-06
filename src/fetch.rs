@@ -244,11 +244,28 @@ pub async fn resolve_offer_invoice(
     Ok(())
 }
 
-fn lnurlp_base_url(domain: &str, user: &str) -> String {
+fn lnurlp_base_url(domain: &str, user: &str) -> Result<String, Error> {
+    if user.is_empty()
+        || user == "."
+        || user == ".."
+        || user
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace() || c.is_control())
+    {
+        return Err(anyhow!("LN-address has invalid username: {user}"));
+    }
+    if domain.is_empty()
+        || domain
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace() || c.is_control())
+    {
+        return Err(anyhow!("LN-address has invalid domain: {domain}"));
+    }
+
     let host = if let Some(rest) = domain.strip_prefix('[') {
         match rest.find(']') {
             Some(end) => &domain[..end + 2],
-            None => domain,
+            None => return Err(anyhow!("LN-address has invalid IPv6 domain: {domain}")),
         }
     } else {
         domain.split(':').next().unwrap_or(domain)
@@ -258,14 +275,16 @@ fn lnurlp_base_url(domain: &str, user: &str) -> String {
     let scheme = if host == "localhost"
         || host == "127.0.0.1"
         || host == "[::1]"
-        || host.ends_with(".onion")
+        || (host.len() > ".onion".len() && host.ends_with(".onion"))
     {
         "http"
     } else {
         "https"
     };
 
-    format!("{scheme}://{domain}/.well-known/lnurlp/{user}")
+    let url = format!("{scheme}://{domain}/.well-known/lnurlp/{user}");
+    bitreq::Url::parse(&url).map_err(|e| anyhow!("LN-address produces invalid URL: {e}"))?;
+    Ok(url)
 }
 
 async fn resolve_lnaddress(
@@ -286,7 +305,7 @@ async fn resolve_lnaddress(
 
     let domain = address_parts.get(1).unwrap();
 
-    let ln_service_url = lnurlp_base_url(domain, user);
+    let ln_service_url = lnurlp_base_url(domain, user)?;
 
     let config = plugin.state().config.lock().clone();
 
@@ -320,27 +339,27 @@ mod tests {
     #[test]
     fn test_local_hosts_use_http() {
         assert_eq!(
-            lnurlp_base_url("localhost", "user"),
+            lnurlp_base_url("localhost", "user").unwrap(),
             "http://localhost/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("localhost:9737", "user"),
+            lnurlp_base_url("localhost:9737", "user").unwrap(),
             "http://localhost:9737/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("127.0.0.1", "user"),
+            lnurlp_base_url("127.0.0.1", "user").unwrap(),
             "http://127.0.0.1/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("127.0.0.1:8081", "user"),
+            lnurlp_base_url("127.0.0.1:8081", "user").unwrap(),
             "http://127.0.0.1:8081/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("[::1]:8080", "user"),
+            lnurlp_base_url("[::1]:8080", "user").unwrap(),
             "http://[::1]:8080/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("LOCALHOST.", "user"),
+            lnurlp_base_url("LOCALHOST.", "user").unwrap(),
             "http://LOCALHOST./.well-known/lnurlp/user"
         );
     }
@@ -348,19 +367,19 @@ mod tests {
     #[test]
     fn test_lookalike_hosts_use_https() {
         assert_eq!(
-            lnurlp_base_url("mylocalhost.com", "user"),
+            lnurlp_base_url("mylocalhost.com", "user").unwrap(),
             "https://mylocalhost.com/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("localhost.com", "user"),
+            lnurlp_base_url("localhost.com", "user").unwrap(),
             "https://localhost.com/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("127.0.0.1.evil.com", "user"),
+            lnurlp_base_url("127.0.0.1.evil.com", "user").unwrap(),
             "https://127.0.0.1.evil.com/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("2127.0.0.1", "user"),
+            lnurlp_base_url("2127.0.0.1", "user").unwrap(),
             "https://2127.0.0.1/.well-known/lnurlp/user"
         );
     }
@@ -368,16 +387,29 @@ mod tests {
     #[test]
     fn test_onion_hosts_use_http() {
         assert_eq!(
-            lnurlp_base_url("abcdefghijklmnop.onion", "user"),
+            lnurlp_base_url("abcdefghijklmnop.onion", "user").unwrap(),
             "http://abcdefghijklmnop.onion/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("abcdefghijklmnop.onion:8080", "user"),
+            lnurlp_base_url("abcdefghijklmnop.onion:8080", "user").unwrap(),
             "http://abcdefghijklmnop.onion:8080/.well-known/lnurlp/user"
         );
         assert_eq!(
-            lnurlp_base_url("notonion.com", "user"),
+            lnurlp_base_url("notonion.com", "user").unwrap(),
             "https://notonion.com/.well-known/lnurlp/user"
         );
+    }
+
+    #[test]
+    fn test_invalid_lnaddress_parts_rejected() {
+        assert!(lnurlp_base_url("evil.com/x.onion", "user").is_err());
+        assert!(lnurlp_base_url("localhost:80/evil", "user").is_err());
+        assert!(lnurlp_base_url("", "user").is_err());
+        assert!(lnurlp_base_url("example.com", "").is_err());
+        assert!(lnurlp_base_url("example.com", "..").is_err());
+        assert!(lnurlp_base_url("example.com", "../admin").is_err());
+        assert!(lnurlp_base_url("example.com", "user?foo=bar").is_err());
+        assert!(lnurlp_base_url("example.com", "user#frag").is_err());
+        assert!(lnurlp_base_url("[::1", "user").is_err());
     }
 }
