@@ -130,33 +130,38 @@ pub async fn resolve_offer_invoice(
         return Ok(());
     }
 
+    if params.contains_key("payer_note") && params.contains_key("message") {
+        return Err(anyhow!("cannot set both message and payer_note"));
+    }
     let amount_msat = params
         .get("amount_msat")
         .and_then(serde_json::Value::as_u64);
-    let payer_note = params
-        .get("payer_note")
-        .or_else(|| params.get("message"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
+    let payer_note = match params.get("payer_note").or_else(|| params.get("message")) {
+        Some(serde_json::Value::String(s)) => Some(s.to_owned()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        Some(_) => return Err(anyhow!("`payer_note`/`message` must be a string")),
+        None => None,
+    };
 
     let mut rpc = ClnRpc::new(
         Path::new(&plugin.configuration().lightning_dir).join(plugin.configuration().rpc_file),
     )
     .await?;
 
-    let offer_string = if invstring.to_lowercase().starts_with("lno") {
-        invstring.to_owned()
+    let (offer_string, bip353_addr) = if invstring.to_lowercase().starts_with("lno") {
+        (invstring.to_owned(), None)
     } else {
         let bip353 = rpc
             .call_typed(&Fetchbip353Request {
                 address: invstring.to_owned(),
             })
             .await?;
-        bip353
+        let offer = bip353
             .instructions
             .iter()
             .find_map(|i| i.offer.clone())
-            .ok_or_else(|| anyhow!("bip353 response did not contain an offer"))?
+            .ok_or_else(|| anyhow!("bip353 response did not contain an offer"))?;
+        (offer, Some(invstring.to_owned()))
     };
 
     let offer_decoded = rpc
@@ -164,8 +169,8 @@ pub async fn resolve_offer_invoice(
             string: offer_string.clone(),
         })
         .await?;
-    if offer_decoded.item_type != DecodeType::BOLT12_OFFER {
-        return Err(anyhow!("Not a bolt12 offer: {offer_string}"));
+    if !offer_decoded.valid || offer_decoded.item_type != DecodeType::BOLT12_OFFER {
+        return Err(anyhow!("Not a valid bolt12 offer: {offer_string}"));
     }
     if let Some(currency) = offer_decoded.offer_currency {
         return Err(anyhow!(
@@ -196,7 +201,7 @@ pub async fn resolve_offer_invoice(
     let fetched = rpc
         .call_typed(&FetchinvoiceRequest {
             amount_msat: fetch_amount_msat.map(Amount::from_msat),
-            bip353: None,
+            bip353: bip353_addr,
             payer_metadata: None,
             payer_note,
             quantity: None,
@@ -213,8 +218,10 @@ pub async fn resolve_offer_invoice(
             string: fetched.invoice.clone(),
         })
         .await?;
-    if invoice_decoded.item_type != DecodeType::BOLT12_INVOICE {
-        return Err(anyhow!("fetchinvoice did not return a bolt12 invoice"));
+    if !invoice_decoded.valid || invoice_decoded.item_type != DecodeType::BOLT12_INVOICE {
+        return Err(anyhow!(
+            "fetchinvoice did not return a valid bolt12 invoice"
+        ));
     }
     let invoice_amt = invoice_decoded
         .invoice_amount_msat

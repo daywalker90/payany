@@ -812,3 +812,52 @@ def test_uri_schemes_on_offers(
 
     res = l1.rpc.call("pay", {"bolt11": f"LIGHTNING:{offer['bolt12']}"})
     assert res["amount_msat"] == 1000
+
+
+def test_offer_message_handling(
+    node_factory,
+    pay_renepay_deprecated,
+    get_plugin,  # noqa: F811
+):
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-xpay-handle-pay": True,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+    ]
+    if pay_renepay_deprecated:
+        opts[0]["allow-deprecated-apis"] = True
+
+    l1, l2 = node_factory.line_graph(2, wait_for_announce=True, opts=opts)
+    offer = l2.rpc.call("offer", {"amount": 1000, "description": "msgtest"})
+
+    # Without budget, `pay` converted via `payany-xpay-handle-pay` should forward `message`
+    res = l1.rpc.call("pay", {"bolt11": offer["bolt12"], "message": "via-pay"})
+    assert res["amount_msat"] == 1000
+
+    # Numeric `message` without budget should be converted to string for `payer_note`
+    res = l1.rpc.call("xpay", {"invstring": offer["bolt12"], "message": 12345})
+    assert res["amount_msat"] == 1000
+
+    # Enable budget dynamically
+    l1.rpc.call("setconfig", ["payany-budget-per", "5 hours"])
+    l1.rpc.call("setconfig", ["payany-budget-amount-msat", 1000000])
+
+    # Numeric `message` with budget should be preserved as `payer_note`
+    res = l1.rpc.call("xpay", {"invstring": offer["bolt12"], "message": 67890})
+    assert res["amount_msat"] == 1000
+    invs = l2.rpc.call("listinvoices")["invoices"]
+    assert invs[-1]["invreq_payer_note"] == "67890"
+
+    # Passing both `message` and `payer_note` with budget must still fail
+    with pytest.raises(RpcError, match="cannot set both message and payer_note"):
+        l1.rpc.call(
+            "xpay",
+            {
+                "invstring": offer["bolt12"],
+                "message": "m1",
+                "payer_note": "m2",
+            },
+        )
