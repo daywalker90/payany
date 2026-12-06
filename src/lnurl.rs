@@ -3,10 +3,35 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Error, anyhow};
 use bitreq::Url;
 use cln_plugin::Plugin;
-use cln_rpc::{ClnRpc, model::requests::DecodeRequest, primitives::Amount};
+use cln_rpc::{
+    ClnRpc,
+    model::{requests::DecodeRequest, responses::DecodeType},
+    primitives::Amount,
+};
+use serde::de::DeserializeOwned;
 use serde_json::Map;
 
 use crate::structs::{Config, LnurlpCallback, LnurlpConfig, PluginState};
+
+const MAX_LNURL_BODY_SIZE: usize = 1024 * 1024;
+const MAX_LNURL_REDIRECTS: usize = 10;
+
+fn parse_lnurl_json<T: DeserializeOwned>(body: &[u8], context: &str) -> Result<T, Error> {
+    let val: serde_json::Value =
+        serde_json::from_slice(body).with_context(|| context.to_owned())?;
+    if val
+        .get("status")
+        .and_then(|s| s.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("error"))
+    {
+        let reason = val
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("unknown error");
+        return Err(anyhow!("LNURL server error: {reason}"));
+    }
+    serde_json::from_value(val).with_context(|| context.to_owned())
+}
 
 fn is_lud01_url(url: &bitreq::Url) -> bool {
     let scheme = url.scheme();
@@ -31,7 +56,10 @@ pub async fn try_fetch_lnurl(
     amount_msat: Amount,
     message: Option<String>,
 ) -> Result<LnurlpCallback, Error> {
-    let mut request_config = bitreq::get(config_url).with_timeout(Duration::from_secs(30));
+    let mut request_config = bitreq::get(config_url)
+        .with_timeout(Duration::from_secs(30))
+        .with_max_body_size(MAX_LNURL_BODY_SIZE)
+        .with_max_redirects(MAX_LNURL_REDIRECTS);
     if let Some(proxy) = &config.tor_proxy {
         request_config = request_config.with_proxy(proxy.clone());
     }
@@ -42,6 +70,13 @@ pub async fn try_fetch_lnurl(
             return Err(anyhow!(e));
         }
     };
+    let final_config_url = Url::parse(&lnurlp_config_raw.url)?;
+    if !is_lud01_url(&final_config_url) {
+        return Err(anyhow!(
+            "LNURL redirected to non-LUD-01 URL: {}",
+            lnurlp_config_raw.url
+        ));
+    }
     if lnurlp_config_raw.status_code < 200 || lnurlp_config_raw.status_code > 299 {
         return Err(anyhow!(
             "LNURL: got bad status for lnurl config: {}",
@@ -49,9 +84,10 @@ pub async fn try_fetch_lnurl(
         ));
     }
     log::debug!("lnurl config: {lnurlp_config_raw:?}");
-    let lnurlp_config = lnurlp_config_raw
-        .json::<LnurlpConfig>()
-        .context("Not a valid LNURL config response")?;
+    let lnurlp_config: LnurlpConfig = parse_lnurl_json(
+        lnurlp_config_raw.as_bytes(),
+        "Not a valid LNURL config response",
+    )?;
 
     validate_lnurl_config(&lnurlp_config, amount_msat, lnaddress, config.strict_lnurl)?;
 
@@ -67,6 +103,7 @@ pub async fn try_fetch_lnurl(
         if let Some(msg) = message {
             let comment_length = lnurlp_config
                 .comment_allowed
+                .filter(|&len| len > 0)
                 .ok_or_else(|| anyhow!("LNURL: message not supported for this address!"))?;
             if comment_length >= msg.chars().count() as u64 {
                 callback_url.append_query_params([("comment", msg.as_str())]);
@@ -80,19 +117,31 @@ pub async fn try_fetch_lnurl(
         }
     }
 
-    let mut request_callback =
-        bitreq::get(callback_url.as_str()).with_timeout(Duration::from_secs(30));
+    let mut request_callback = bitreq::get(callback_url.as_str())
+        .with_timeout(Duration::from_secs(30))
+        .with_max_body_size(MAX_LNURL_BODY_SIZE)
+        .with_max_redirects(MAX_LNURL_REDIRECTS);
     if let Some(proxy) = &config.tor_proxy {
         request_callback = request_callback.with_proxy(proxy.clone());
     }
     let callback_response_raw = request_callback.send_async().await?;
+    let final_callback_url = Url::parse(&callback_response_raw.url)?;
+    if !is_lud01_url(&final_callback_url) {
+        return Err(anyhow!(
+            "LNURL callback redirected to non-LUD-01 URL: {}",
+            callback_response_raw.url
+        ));
+    }
     if callback_response_raw.status_code < 200 || callback_response_raw.status_code > 299 {
         return Err(anyhow!(
             "LNURL: got bad status for invoice: {}",
             callback_response_raw.status_code
         ));
     }
-    let callback_response = callback_response_raw.json::<LnurlpCallback>()?;
+    let callback_response: LnurlpCallback = parse_lnurl_json(
+        callback_response_raw.as_bytes(),
+        "Not a valid LNURL callback response",
+    )?;
     Ok(callback_response)
 }
 
@@ -113,11 +162,18 @@ pub async fn process_lnurl_invoice(
             string: callback_response.pr.clone(),
         })
         .await?;
-    if invoice_decoded.amount_msat.is_none() || invoice_decoded.amount_msat.unwrap() != amount_msat
-    {
+    if !invoice_decoded.valid || invoice_decoded.item_type != DecodeType::BOLT11_INVOICE {
+        return Err(anyhow!(
+            "Lnurl: callback did not return a valid bolt11 invoice"
+        ));
+    }
+    let Some(invoice_amount_msat) = invoice_decoded.amount_msat else {
+        return Err(anyhow!("Lnurl: callback invoice has no amount"));
+    };
+    if invoice_amount_msat != amount_msat {
         return Err(anyhow!(
             "Lnurl: wrong amount in invoice: {}!={}",
-            invoice_decoded.amount_msat.map_or(0, |a| a.msat()),
+            invoice_amount_msat.msat(),
             amount_msat.msat()
         ));
     }
@@ -246,7 +302,28 @@ pub async fn resolve_lnurl(
 
 #[cfg(test)]
 mod tests {
-    use super::is_lud01_url;
+    use super::{is_lud01_url, parse_lnurl_json};
+    use crate::structs::LnurlpCallback;
+
+    #[test]
+    fn test_parse_lnurl_json_responses() {
+        let cb: LnurlpCallback = parse_lnurl_json(br#"{"pr":"lnbc1test"}"#, "callback").unwrap();
+        assert_eq!(cb.pr, "lnbc1test");
+
+        let cb_with_obj_routes: LnurlpCallback = parse_lnurl_json(
+            br#"{"pr":"lnbc1test","routes":[{"foo":"bar"}]}"#,
+            "callback",
+        )
+        .unwrap();
+        assert_eq!(cb_with_obj_routes.pr, "lnbc1test");
+
+        let err = parse_lnurl_json::<LnurlpCallback>(
+            br#"{"status":"ERROR","reason":"amount out of bounds"}"#,
+            "callback",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("amount out of bounds"));
+    }
 
     #[test]
     fn test_is_lud01_url() {
