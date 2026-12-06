@@ -32,6 +32,9 @@ fn parse_time_period(input: &str) -> Result<u64, anyhow::Error> {
         .captures(input)
         .ok_or_else(|| anyhow!("Invalid time format: {input}"))?;
     let value: u64 = caps[1].parse()?;
+    if value == 0 {
+        return Err(anyhow!("Time period must be greater than zero: {input}"));
+    }
     let unit = caps[2].to_lowercase();
 
     let time_unit: TimeUnit = unit
@@ -106,23 +109,32 @@ pub async fn setconfig_callback(
         }))
     })?;
 
-    let mut config = plugin.state().config.lock();
+    {
+        let mut config = plugin.state().config.lock();
+        let mut new_config = config.clone();
 
-    check_option(&mut config, name, &opt_value).map_err(|e| {
-        anyhow!(json!(RpcError {
-            code: Some(-32602),
-            message: e.to_string(),
-            data: None
-        }))
-    })?;
+        check_option(&mut new_config, name, &opt_value).map_err(|e| {
+            anyhow!(json!(RpcError {
+                code: Some(-32602),
+                message: e.to_string(),
+                data: None
+            }))
+        })?;
 
-    plugin.set_option_str(name, opt_value).map_err(|e| {
-        anyhow!(json!(RpcError {
-            code: Some(-32602),
-            message: e.to_string(),
-            data: None
-        }))
-    })?;
+        plugin.set_option_str(name, opt_value).map_err(|e| {
+            anyhow!(json!(RpcError {
+                code: Some(-32602),
+                message: e.to_string(),
+                data: None
+            }))
+        })?;
+
+        *config = new_config;
+    }
+
+    if name == OPT_PAYANY_BUDGET_PER {
+        *plugin.state().pay_index.lock() = 0;
+    }
 
     Ok(json!({}))
 }
@@ -519,6 +531,8 @@ fn test_time_parse_invalid() {
     assert!(parse_time_period("1week garbage").is_err());
     assert!(parse_time_period("1.5h").is_err());
     assert!(parse_time_period("1lightyears").is_err());
+    assert!(parse_time_period("0s").is_err());
+    assert!(parse_time_period("0 hours").is_err());
     assert!(parse_time_period("18446744073709551615w").is_err());
     assert_eq!(
         parse_time_period("18446744073709551615s").unwrap(),

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -676,6 +677,9 @@ def test_budget_time_period(node_factory, get_plugin):  # noqa: F811
         l1.rpc.call("setconfig", ["payany-budget-per", "1.5h"])
 
     with pytest.raises(RpcError):
+        l1.rpc.call("setconfig", ["payany-budget-per", "0s"])
+
+    with pytest.raises(RpcError):
         l1.rpc.call("setconfig", ["payany-budget-per", "18446744073709551615w"])
 
     l1.rpc.call("setconfig", ["payany-budget-per", "18446744073709551615s"])
@@ -861,3 +865,35 @@ def test_offer_message_handling(
                 "payer_note": "m2",
             },
         )
+
+
+def test_budget_widen_window_resets_pay_index(node_factory, get_plugin):  # noqa: F811
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-budget-per": "2s",
+            "payany-budget-amount-msat": 1000000,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+    ]
+    l1, l2 = node_factory.line_graph(2, wait_for_announce=True, opts=opts)
+
+    inv1 = l2.rpc.call("invoice", [600000, "widen1", "widen1"])
+    l1.rpc.call("xpay", {"invstring": inv1["bolt11"], "maxfee": 1000})
+
+    time.sleep(3)
+
+    inv2 = l2.rpc.call("invoice", [300000, "widen2", "widen2"])
+    l1.rpc.call("xpay", {"invstring": inv2["bolt11"], "maxfee": 1000})
+
+    # Triggers budget check where inv1 is expired and inv2 is in window, advancing pay_index
+    inv3 = l2.rpc.call("invoice", [100000, "widen3", "widen3"])
+    l1.rpc.call("xpay", {"invstring": inv3["bolt11"], "maxfee": 1000})
+
+    # Widening budget window must re-include inv1 (total 1,000,000 msat already spent)
+    l1.rpc.call("setconfig", ["payany-budget-per", "5 hours"])
+
+    inv4 = l2.rpc.call("invoice", [200000, "widen4", "widen4"])
+    with pytest.raises(RpcError, match="payany budget exceeded"):
+        l1.rpc.call("xpay", {"invstring": inv4["bolt11"], "maxfee": 1000})
