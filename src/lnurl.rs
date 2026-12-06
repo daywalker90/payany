@@ -18,7 +18,10 @@ fn is_lud01_url(url: &bitreq::Url) -> bool {
     }
     let host = url.base_url();
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.ends_with(".onion")
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || (host.len() > ".onion".len() && host.ends_with(".onion"))
 }
 
 pub async fn try_fetch_lnurl(
@@ -220,6 +223,9 @@ pub async fn resolve_lnurl(
     params: &mut Map<String, serde_json::Value>,
 ) -> Result<(), Error> {
     let (hrp, config_url_bytes) = bech32::decode(invstring)?;
+    if !hrp.as_str().eq_ignore_ascii_case("lnurl") {
+        return Err(anyhow!("Invalid LNURL HRP: {hrp}"));
+    }
     let config_url = String::from_utf8(config_url_bytes)?;
     log::debug!("lnurl hrp:{hrp} url:{config_url}");
 
@@ -282,6 +288,9 @@ mod tests {
         ));
         assert!(!is_lud01_url(
             &bitreq::Url::parse("http://127.0.0.1.evil.com/x").unwrap()
+        ));
+        assert!(!is_lud01_url(
+            &bitreq::Url::parse("http://.onion/x").unwrap()
         ));
         assert!(!is_lud01_url(
             &bitreq::Url::parse("ftp://service.com/x").unwrap()
