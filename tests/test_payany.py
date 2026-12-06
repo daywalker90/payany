@@ -775,3 +775,40 @@ def test_pay_bolt12_exclude_no_panic(
             {"bolt11": inv["invoice"], "exclude": [l2.info["id"]]},
         )
     assert not l1.daemon.is_in_log("panicked at")
+
+
+def test_uri_schemes_on_offers(
+    node_factory,
+    pay_renepay_deprecated,
+    get_plugin,  # noqa: F811
+):
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-budget-per": "5 hours",
+            "payany-budget-amount-msat": 1000000,
+            "payany-xpay-handle-pay": True,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+    ]
+    if pay_renepay_deprecated:
+        opts[0]["allow-deprecated-apis"] = True
+
+    l1, l2 = node_factory.line_graph(2, wait_for_announce=True, opts=opts)
+    offer = l2.rpc.call("offer", {"amount": 1000, "description": "urischeme"})
+
+    res = l1.rpc.call(
+        "xpay",
+        {"invstring": f"lightning:{offer['bolt12']}", "message": "from-lightning-uri"},
+    )
+    assert res["amount_msat"] == 1000
+
+    res = l1.rpc.call(
+        "xpay",
+        {"invstring": f"lno:{offer['bolt12']}", "message": "from-lno-uri"},
+    )
+    assert res["amount_msat"] == 1000
+
+    res = l1.rpc.call("pay", {"bolt11": f"LIGHTNING:{offer['bolt12']}"})
+    assert res["amount_msat"] == 1000

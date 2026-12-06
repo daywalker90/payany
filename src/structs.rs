@@ -9,6 +9,17 @@ use serde_json::{Map, json};
 
 pub const URI_SCHEMES: [&str; 3] = ["lightning:", "lno:", "lnurl:"];
 
+pub fn strip_uri_scheme(s: &str) -> &str {
+    for scheme in URI_SCHEMES {
+        if let Some(prefix) = s.get(..scheme.len()) {
+            if prefix.eq_ignore_ascii_case(scheme) {
+                return &s[scheme.len()..];
+            }
+        }
+    }
+    s
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginState {
     pub config: Arc<Mutex<Config>>,
@@ -207,5 +218,24 @@ impl FromStr for TimeUnit {
             "week" | "weeks" | "w" => Ok(TimeUnit::Week),
             _ => Err(format!("Unsupported time unit: {s}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_uri_scheme;
+
+    #[test]
+    fn test_strip_uri_scheme() {
+        assert_eq!(strip_uri_scheme("lightning:lno1abc"), "lno1abc");
+        assert_eq!(strip_uri_scheme("LIGHTNING:LNO1ABC"), "LNO1ABC");
+        assert_eq!(strip_uri_scheme("lno:lno1abc"), "lno1abc");
+        assert_eq!(strip_uri_scheme("lnurl:LNURL1ABC"), "LNURL1ABC");
+        assert_eq!(
+            strip_uri_scheme("lightning:user@Example.COM"),
+            "user@Example.COM"
+        );
+        assert_eq!(strip_uri_scheme("lno1abc"), "lno1abc");
+        assert_eq!(strip_uri_scheme("äöü"), "äöü");
     }
 }

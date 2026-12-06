@@ -23,7 +23,7 @@ use crate::{
     OPT_PAYANY_HANDLE_PAY,
     OPT_PAYANY_STRICT_LNURL,
     PluginState,
-    structs::{Config, TimeUnit},
+    structs::{Config, TimeUnit, strip_uri_scheme},
 };
 
 fn parse_time_period(input: &str) -> Result<u64, anyhow::Error> {
@@ -231,8 +231,9 @@ pub async fn convert_pay_to_xpay(
         .ok_or_else(|| anyhow!("invstring is not a string"))?
         .to_owned();
 
-    let is_bare_offer = invstring.to_lowercase().starts_with("lno");
-    let is_bip353 = invstring.contains('@');
+    let invstring_stripped = strip_uri_scheme(&invstring);
+    let is_bare_offer = invstring_stripped.to_lowercase().starts_with("lno");
+    let is_bip353 = invstring_stripped.contains('@');
     if is_bare_offer || is_bip353 {
         if maxfeepercent.is_some() || exemptfee.is_some() || exclude.is_some() {
             return Err(anyhow!(
