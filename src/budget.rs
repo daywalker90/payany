@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     time::{Duration, Instant},
 };
@@ -29,11 +29,16 @@ use crate::{
 
 const RESERVATION_EXPIRY: Duration = Duration::from_secs(10);
 
+fn checked_add_msat(a: u64, b: u64) -> Result<u64, anyhow::Error> {
+    a.checked_add(b)
+        .ok_or_else(|| anyhow!("Budget amount calculation overflowed: {a} + {b}"))
+}
+
 pub async fn budget_check(
     plugin: Plugin<PluginState>,
     params: &Map<String, serde_json::Value>,
     paycmd: Paycmd,
-) -> Result<(), anyhow::Error> {
+) -> Result<Option<String>, anyhow::Error> {
     let invstring_name = if params.get("invstring").is_some() {
         "invstring"
     } else if params.get("bolt11").is_some() {
@@ -43,7 +48,7 @@ pub async fn budget_check(
     };
     let config = plugin.state().config.lock().clone();
     if config.budget_amount_msat.is_none() || config.budget_per.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let _budget_lock = plugin.state().budget_lock.lock().await;
     let now = Instant::now();
@@ -51,8 +56,8 @@ pub async fn budget_check(
     let budget_per = config.budget_per.unwrap();
     let now_stamp = Utc::now().timestamp() as u64;
     let time_window = now_stamp.saturating_sub(budget_per);
-    let pending_deadline = now_stamp - 2_592_000;
-    let mut budget_amount_msat_used = 0;
+    let pending_deadline = now_stamp.saturating_sub(2_592_000);
+    let mut budget_amount_msat_used: u64 = 0;
     let mut pay_created_index = None;
 
     let mut rpc = ClnRpc::new(
@@ -96,6 +101,9 @@ pub async fn budget_check(
             .to_owned(),
     };
     let invoice_decoded = rpc.call_typed(&DecodeRequest { string: invoice }).await?;
+    if !invoice_decoded.valid {
+        return Err(anyhow!("Invalid invoice decoded!"));
+    }
     let (invoice_amt_msat, payment_hash) = match invoice_decoded.item_type {
         DecodeType::BOLT12_INVOICE => (
             invoice_decoded.invoice_amount_msat.map(|a| a.msat()),
@@ -139,8 +147,8 @@ pub async fn budget_check(
         invoice_amt_msat,
     )?;
 
-    budget_amount_msat_used += invoice_amt_msat;
-    budget_amount_msat_used = budget_amount_msat_used.saturating_add(maxfee);
+    let current_payment_msat = checked_add_msat(invoice_amt_msat, maxfee)?;
+    budget_amount_msat_used = checked_add_msat(budget_amount_msat_used, current_payment_msat)?;
 
     if budget_amount_msat_used > budget_amount_msat {
         return Err(anyhow!(
@@ -173,7 +181,9 @@ pub async fn budget_check(
         .await?
         .payments;
 
+    let mut seen_pending = HashSet::with_capacity(pending_pays.len());
     for pp in &pending_pays {
+        seen_pending.insert(pp.created_index);
         reserved.remove(&pp.payment_hash.to_string());
         if let Some(dest) = pp.destination {
             if dest == getinfo.id {
@@ -184,7 +194,7 @@ pub async fn budget_check(
             continue;
         }
         budget_amount_msat_used =
-            budget_amount_msat_used.saturating_add(pp.amount_sent_msat.msat());
+            checked_add_msat(budget_amount_msat_used, pp.amount_sent_msat.msat())?;
 
         if let Some(ci) = pay_created_index {
             if pp.created_index < ci {
@@ -197,16 +207,19 @@ pub async fn budget_check(
 
     for cp in &completed_pays {
         reserved.remove(&cp.payment_hash.to_string());
+        if seen_pending.contains(&cp.created_index) {
+            continue;
+        }
         if let Some(dest) = cp.destination {
             if dest == getinfo.id {
                 continue;
             }
         }
-        if cp.completed_at.unwrap() < time_window {
+        if cp.completed_at.unwrap_or(cp.created_at) < time_window {
             continue;
         }
         budget_amount_msat_used =
-            budget_amount_msat_used.saturating_add(cp.amount_sent_msat.msat());
+            checked_add_msat(budget_amount_msat_used, cp.amount_sent_msat.msat())?;
 
         if let Some(ci) = pay_created_index {
             if cp.created_index < ci {
@@ -218,7 +231,7 @@ pub async fn budget_check(
     }
 
     for (amount, _) in reserved.values() {
-        budget_amount_msat_used = budget_amount_msat_used.saturating_add(*amount);
+        budget_amount_msat_used = checked_add_msat(budget_amount_msat_used, *amount)?;
     }
 
     if let Some(index) = pay_created_index {
@@ -231,10 +244,11 @@ pub async fn budget_check(
         ));
     }
 
-    plugin.state().budget_reserved.lock().insert(
-        payment_hash,
-        (invoice_amt_msat.saturating_add(maxfee), Instant::now()),
-    );
+    plugin
+        .state()
+        .budget_reserved
+        .lock()
+        .insert(payment_hash.clone(), (current_payment_msat, Instant::now()));
 
     log::info!(
         "Within budget! {}msat / {}msat (check took {}ms)",
@@ -242,5 +256,18 @@ pub async fn budget_check(
         budget_amount_msat,
         now.elapsed().as_millis()
     );
-    Ok(())
+    Ok(Some(payment_hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_add_msat;
+
+    #[test]
+    fn test_checked_add_msat() {
+        assert_eq!(checked_add_msat(1_000, 2_500).unwrap(), 3_500);
+        assert_eq!(checked_add_msat(u64::MAX, 0).unwrap(), u64::MAX);
+        assert!(checked_add_msat(u64::MAX, 1).is_err());
+        assert!(checked_add_msat(u64::MAX - 10, 11).is_err());
+    }
 }

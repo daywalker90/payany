@@ -93,16 +93,23 @@ pub async fn hook_handler(
     }
     params_as_object.remove("message");
 
-    if let Err(e) = budget_check(plugin.clone(), &params_as_object, paycmd).await {
-        return Ok(json!({"return": {"error":json!(RpcError {
-            code: Some(-32602),
-            message: format!("payany budget exceeded: {e}"),
-            data: None,
-        })}}));
-    }
+    let reserved_payment_hash = match budget_check(plugin.clone(), &params_as_object, paycmd).await
+    {
+        Ok(hash) => hash,
+        Err(e) => {
+            return Ok(json!({"return": {"error":json!(RpcError {
+                code: Some(-32602),
+                message: format!("payany budget exceeded: {e}"),
+                data: None,
+            })}}));
+        }
+    };
 
     if config.xpay_handle_pay && paycmd == Paycmd::Pay {
         if let Err(e) = convert_pay_to_xpay(plugin.clone(), &mut params_as_object).await {
+            if let Some(hash) = reserved_payment_hash {
+                plugin.state().budget_reserved.lock().remove(&hash);
+            }
             return Ok(json!({"return": {"error":json!(RpcError {
                 code: Some(-32602),
                 message: format!("payany conversion to xpay failed: {e}"),

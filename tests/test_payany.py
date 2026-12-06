@@ -897,3 +897,36 @@ def test_budget_widen_window_resets_pay_index(node_factory, get_plugin):  # noqa
     inv4 = l2.rpc.call("invoice", [200000, "widen4", "widen4"])
     with pytest.raises(RpcError, match="payany budget exceeded"):
         l1.rpc.call("xpay", {"invstring": inv4["bolt11"], "maxfee": 1000})
+
+
+def test_budget_release_on_conv_fail(
+    node_factory,
+    pay_renepay_deprecated,
+    get_plugin,  # noqa: F811
+):
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-budget-per": "5 hours",
+            "payany-budget-amount-msat": 1000000,
+            "payany-xpay-handle-pay": True,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+    ]
+    if pay_renepay_deprecated:
+        opts[0]["allow-deprecated-apis"] = True
+
+    l1, l2 = node_factory.line_graph(2, wait_for_announce=True, opts=opts)
+
+    inv1 = l2.rpc.call("invoice", [800000, "resfail1", "resfail1"])
+    with pytest.raises(RpcError, match="payany conversion to xpay failed"):
+        l1.rpc.call(
+            "pay",
+            {"bolt11": inv1["bolt11"], "maxfee": 1000, "exclude": ["not-a-valid-entry"]},
+        )
+
+    # Budget reservation from the failed conversion must be cleared immediately
+    inv2 = l2.rpc.call("invoice", [800000, "resfail2", "resfail2"])
+    res = l1.rpc.call("xpay", {"invstring": inv2["bolt11"], "maxfee": 1000})
+    assert res["amount_msat"] == 800000
