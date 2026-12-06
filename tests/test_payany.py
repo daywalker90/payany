@@ -447,7 +447,7 @@ def test_pay_to_xpay_fees(node_factory, get_plugin, pay_renepay_deprecated):  # 
     invoice = l3.rpc.call("invoice", [950000, "test5", "test5"])
     with pytest.raises(
         RpcError,
-        match="maxfeepercent: cound not parse string as a floating-point number: 5%",
+        match="maxfeepercent: could not parse string as a floating-point number: 5%",
     ):
         l1.rpc.call("pay", {"bolt11": invoice["bolt11"], "maxfeepercent": "5%"})
 
@@ -462,6 +462,18 @@ def test_pay_to_xpay_fees(node_factory, get_plugin, pay_renepay_deprecated):  # 
         match="maxfeepercent must be positive!",
     ):
         l1.rpc.call("pay", {"bolt11": invoice["bolt11"], "maxfeepercent": -1.0})
+
+    with pytest.raises(
+        RpcError,
+        match="maxfeepercent must be a finite number!",
+    ):
+        l1.rpc.call("pay", {"bolt11": invoice["bolt11"], "maxfeepercent": "NaN"})
+
+    with pytest.raises(
+        RpcError,
+        match="maxfeepercent must be a finite number!",
+    ):
+        l1.rpc.call("pay", {"bolt11": invoice["bolt11"], "maxfeepercent": "inf"})
 
 
 def test_lnurl(node_factory, get_plugin):  # noqa: F811

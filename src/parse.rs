@@ -380,15 +380,22 @@ pub fn get_maxfee(
                     anyhow!("maxfeepercent: should be a floating-point number: {number}")
                 }),
                 serde_json::Value::String(s) => s.parse::<f64>().map_err(|_e| {
-                    anyhow!("maxfeepercent: cound not parse string as a floating-point number: {s}")
+                    anyhow!("maxfeepercent: could not parse string as a floating-point number: {s}")
                 }),
                 _ => Err(anyhow!("maxfeepercent is not a number or string!")),
             };
             let maxfeep_f64 = mfp?;
+            if !maxfeep_f64.is_finite() {
+                return Err(anyhow!("maxfeepercent must be a finite number!"));
+            }
             if maxfeep_f64 < 0.0 {
                 return Err(anyhow!("maxfeepercent must be positive!"));
             }
-            ((maxfeep_f64 / 100.0) * (invoice_amount_msat as f64)).ceil() as u64
+            let maxfee_f64 = ((maxfeep_f64 / 100.0) * (invoice_amount_msat as f64)).ceil();
+            if !maxfee_f64.is_finite() || maxfee_f64 >= u64::MAX as f64 {
+                return Err(anyhow!("maxfeepercent fee overflows u64!"));
+            }
+            maxfee_f64 as u64
         } else {
             (0.01 * (invoice_amount_msat as f64)).ceil() as u64
         };
@@ -537,5 +544,20 @@ fn test_time_parse_invalid() {
     assert_eq!(
         parse_time_period("18446744073709551615s").unwrap(),
         u64::MAX
+    );
+}
+
+#[test]
+fn test_get_maxfee_non_finite_and_overflow() {
+    assert!(get_maxfee(None, Some(json!("NaN")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!("inf")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!("-inf")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!("Infinity")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!("1e30")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!("1e308")), None, 100_000).is_err());
+    assert!(get_maxfee(None, Some(json!(f64::MAX)), None, 100_000).is_err());
+    assert_eq!(
+        get_maxfee(None, Some(json!(0.0)), Some(json!(0)), 100_000).unwrap(),
+        0
     );
 }

@@ -92,7 +92,7 @@ pub async fn budget_check(
             .get(config.renepayargs.first().unwrap())
             .ok_or_else(|| {
                 anyhow!(
-                    "first paramteer `{}` for `renepay` not found",
+                    "first parameter `{}` for `renepay` not found",
                     config.renepayargs.first().unwrap()
                 )
             })?
