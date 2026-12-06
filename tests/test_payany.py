@@ -746,3 +746,32 @@ def test_pay_both_invstring_and_bolt11_rejected(
             "pay",
             {"invstring": small["bolt11"], "bolt11": huge["bolt11"]},
         )
+
+
+def test_pay_bolt12_exclude_no_panic(
+    node_factory,
+    pay_renepay_deprecated,
+    get_plugin,  # noqa: F811
+):
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-xpay-handle-pay": True,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+        {"log-level": "debug"},
+    ]
+    if pay_renepay_deprecated:
+        opts[0]["allow-deprecated-apis"] = True
+
+    l1, l2, l3 = node_factory.line_graph(3, wait_for_announce=True, opts=opts)
+    offer = l3.rpc.call("offer", {"amount": 1000, "description": "bolt12excl"})
+    inv = l1.rpc.call("fetchinvoice", [offer["bolt12"]])
+
+    with pytest.raises(RpcError, match="We could not find a usable set of paths"):
+        l1.rpc.call(
+            "pay",
+            {"bolt11": inv["invoice"], "exclude": [l2.info["id"]]},
+        )
+    assert not l1.daemon.is_in_log("panicked at")

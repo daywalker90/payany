@@ -249,13 +249,20 @@ pub async fn convert_pay_to_xpay(
     .await?;
 
     let invoice_decoded = rpc.call_typed(&DecodeRequest { string: invstring }).await?;
-    let invoice_amt_msat = match invoice_decoded.item_type {
-        cln_rpc::model::responses::DecodeType::BOLT12_INVOICE => {
-            invoice_decoded.invoice_amount_msat.map(|a| a.msat())
-        }
-        cln_rpc::model::responses::DecodeType::BOLT11_INVOICE => {
-            invoice_decoded.amount_msat.map(|a| a.msat())
-        }
+    let (invoice_amt_msat, payment_hash) = match invoice_decoded.item_type {
+        cln_rpc::model::responses::DecodeType::BOLT12_INVOICE => (
+            invoice_decoded.invoice_amount_msat.map(|a| a.msat()),
+            invoice_decoded
+                .invoice_payment_hash
+                .ok_or_else(|| anyhow!("No payment_hash in decoded invoice!"))?,
+        ),
+        cln_rpc::model::responses::DecodeType::BOLT11_INVOICE => (
+            invoice_decoded.amount_msat.map(|a| a.msat()),
+            invoice_decoded
+                .payment_hash
+                .ok_or_else(|| anyhow!("No payment_hash in decoded invoice!"))?
+                .to_string(),
+        ),
         _ => return Err(anyhow!("Wrong invoice type decoded!")),
     };
     let amount_msat = params
@@ -297,18 +304,20 @@ pub async fn convert_pay_to_xpay(
 
         _ = rpc
             .call_typed(&AskreneremovelayerRequest {
-                layer: invoice_decoded.payment_hash.unwrap().to_string(),
+                layer: payment_hash.clone(),
             })
             .await;
 
         let layers = rpc
             .call_typed(&AskrenecreatelayerRequest {
                 persistent: Some(false),
-                layer: invoice_decoded.payment_hash.unwrap().to_string(),
+                layer: payment_hash,
             })
             .await?
             .layers;
-        let layer = layers.first().unwrap();
+        let layer = layers
+            .first()
+            .ok_or_else(|| anyhow!("askrene-create-layer returned no layers"))?;
         for node in exclude_nodes {
             rpc.call_typed(&AskrenedisablenodeRequest {
                 layer: layer.layer.clone(),
