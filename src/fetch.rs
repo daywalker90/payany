@@ -14,7 +14,7 @@ use serde_json::{Map, json};
 
 use crate::{
     lnurl::{process_lnurl_invoice, resolve_lnurl, try_fetch_lnurl},
-    structs::{Config, PluginState, URI_SCHEMES},
+    structs::{Config, PluginState, strip_uri_scheme},
 };
 
 #[derive(Debug)]
@@ -38,22 +38,20 @@ pub async fn resolve_invstring(
     } else {
         return Err(anyhow!("missing required parameter: `invstring`/`bolt11`"));
     };
-    let invstring_lower_presplit = if let Some(invstr) = params.get(invstring_name) {
+    let invstring_raw = if let Some(invstr) = params.get(invstring_name) {
         invstr
             .as_str()
             .ok_or_else(|| anyhow!("{invstring_name} must be a string: {invstr}"))?
             .to_owned()
-            .to_lowercase()
     } else {
         return Err(anyhow!("missing required parameter: {invstring_name}"));
     };
-    let mut invstring_lower = invstring_lower_presplit.as_str();
-    for uri_scheme in URI_SCHEMES {
-        if let Some(stripped) = invstring_lower.strip_prefix(uri_scheme) {
-            invstring_lower = stripped;
-            break;
-        }
+    let invstring_stripped = strip_uri_scheme(&invstring_raw);
+    if invstring_stripped.len() != invstring_raw.len() {
+        params.insert(invstring_name.to_owned(), json!(invstring_stripped));
     }
+    let invstring_lower = invstring_stripped.to_lowercase();
+    let invstring_lower = invstring_lower.as_str();
     let amount_msat = if let Some(amt) = params.get("amount_msat") {
         Some(Amount::from_msat(amt.as_u64().ok_or_else(|| {
             anyhow!("`amount_msat` must be an integer")
@@ -124,6 +122,7 @@ pub async fn resolve_offer_invoice(
     let Some(invstring) = params.get(invstring_name).and_then(|v| v.as_str()) else {
         return Ok(());
     };
+    let invstring = strip_uri_scheme(invstring);
     if !invstring.to_lowercase().starts_with("lno") && !invstring.contains('@') {
         return Ok(());
     }

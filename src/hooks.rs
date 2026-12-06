@@ -7,7 +7,7 @@ use crate::{
     budget::budget_check,
     fetch::{resolve_invstring, resolve_offer_invoice},
     parse::convert_pay_to_xpay,
-    structs::{Config, ParamValue, Paycmd, PluginState, RpcCommand},
+    structs::{Config, ParamValue, Paycmd, PluginState, RpcCommand, strip_uri_scheme},
 };
 
 pub async fn hook_handler(
@@ -136,6 +136,7 @@ fn handle_offer_message(
     let Some(invstring) = invstring else {
         return Ok(());
     };
+    let invstring = strip_uri_scheme(invstring);
     let is_offer = invstring.to_lowercase().starts_with("lno") || invstring.contains('@');
     if !is_offer {
         return Ok(());
