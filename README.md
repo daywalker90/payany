@@ -15,7 +15,7 @@
 
 
 # payany
-A [CLN](https://github.com/ElementsProject/lightning) plugin to supercharge CLN's **pay**/**xpay**/**renepay**. It can automatically fetch invoices for all the static lightning payment addresses out there.You can also set a budget for how much **pay**/**xpay**/**renepay** can spend in a specific time window.
+A [CLN](https://github.com/ElementsProject/lightning) plugin to supercharge CLN's **pay**/**xpay**/**renepay**. It can automatically fetch invoices for all the static lightning payment addresses out there. You can also set a budget for how much **pay**/**xpay**/**renepay** can spend in a specific time window.
 
 If you want to receive via LNURL/ln-address with optional Zap support check out [clnaddress](https://github.com/daywalker90/clnaddress)
 
@@ -50,12 +50,12 @@ cargo build --release
 
 After that the binary will be here: ``target/release/payany``
 
-Note: Release binaries are built using ``cross`` and the ``optimized`` profile.
+Note: Release binaries use the `optimized` profile.
 
 
 # Documentation
 
-**payany** will use clearnet connections to fetch the invoices unless you have set `proxy` and `always-use-proxy=true` in CLN, then it will use that proxy. DNS lookups for bip353 addresses use Google's DNS and if that fails it tries cloudlfare's and then quad9's DNS.
+**payany** uses clearnet connections for LNURL lookups by default. If you set `proxy` and `always-use-proxy=true` in CLN, **payany** routes all LNURL lookups through that proxy. `.onion` LNURL addresses always use CLN's `proxy`, even when `always-use-proxy` is `false`. CLN handles BIP353 DNS lookups and BOLT12 offers directly (`xpay`, `fetchbip353`, and `fetchinvoice`).
 
 When using **pay**/**xpay**/**renepay** combined with **payany** and lightning payment methods that don't have a specific **amount_msat** set you are required to set the **amount_msat** argument in **pay**/**xpay**/**renepay**. This is for fetching/checking the invoice against your intended **amount_msat** to pay. **payany** also adds a new argument to **pay**/**xpay**/**renepay** called **message** (at the last position). It is an optional message you intend to send to the payee. This is either put in the **comment** field for LNURL based methods or in the **payer_note** for bolt12 based methods.
 
@@ -79,7 +79,7 @@ When using the **message** argument it's usually easier to use the key=value for
 
 ## Options
 
-The budget options will prevent payment commands shipped with CLN (**pay**/**xpay**/**renepay**) to not exceed a certain budget in a certain time window. Only **pay**/**xpay**/**renepay** are being checked against the budget you can set. ``withdraw`` or ``fundchannel`` with ``push_msat`` shenanigans are **NOT** checked. These options are intendend to be used in combination with a rune similar to this:
+The budget options will prevent payment commands shipped with CLN (**pay**/**xpay**/**renepay**) from exceeding a certain budget in a certain time window. Only **pay**/**xpay**/**renepay** are being checked against the budget you can set. ``withdraw`` or ``fundchannel`` with ``push_msat`` shenanigans are **NOT** checked. These options are intended to be used in combination with a rune similar to this:
 
 ``lightning-cli createrune -k restrictions='[["method^list", "method^get", "method=newaddr", "method=invoice", "method=sql", "method=decode", "method=fetchinvoice", "method=pay", "method=xpay", "method=renepay"],["method/listdatastore"]]'`` 
 
@@ -92,20 +92,20 @@ Example if you want your node to only be able to spend 100.000 sats per week: ``
 
 - ``payany-xpay-handle-pay`` If you want to let ``xpay`` handle ``pay`` you would usually set ``xpay-handle-pay`` but only one plugin is allowed to modify rpc commands so ``payany`` has to take over this job since it is already modifying rpc commands to both ``pay`` and ``xpay`` when fetching invoices for static lightning payment addresses. Default is `false`
 
-- ``payany-strict-lnurl`` Adhere strictly to ``LUD-06`` and ``LUD-16`` (concerning metadata checks). Mostly for testing. Since alot of big lnurl services don't do this, this mode is disabled by default so you will not get an error and instead a log entry. Default is ``false``
+- ``payany-strict-lnurl`` Adhere strictly to ``LUD-06`` and ``LUD-16`` (concerning metadata checks). Mostly for testing. Since a lot of big lnurl services don't do this, this mode is disabled by default so you will not get an error and instead a log entry. Default is ``false``
 
 ## Supported static lightning payment addresses:
 
 - [bolt12](https://github.com/lightning/bolts/blob/master/12-offer-encoding.md) offers
-- [BIP353](https://github.com/bitcoin/bips/blob/master/bip-0353.mediawiki) lightning addresses (DNAME DNS entries and non-ASCII identifiers not supported for now)
+- [BIP353](https://github.com/bitcoin/bips/blob/master/bip-0353.mediawiki) lightning addresses (CLN resolves these with `xpay` or `fetchbip353`)
 - LNURL lightning addresses and strings: [LUD-06](https://github.com/lnurl/luds/blob/luds/06.md), [LUD-12](https://github.com/lnurl/luds/blob/luds/12.md), [LUD-16](https://github.com/lnurl/luds/blob/luds/16.md)
 
 
 ## Methods
-You can use this command to only fetch the invoice and not pay it directly:
+Use this command to fetch an LNURL invoice without paying it:
 * **payany** *invstring* *amount_msat* [*message*]
-    * returns the *invoice* for an offer, bip353 ln-address, bech32-encoded LNURLP or LNURL-based ln-address
+    * Returns the *invoice* for a bech32 LNURLP string or an LNURL lightning address. Returns BOLT12 offers and regular invoices unchanged. Use CLN's `fetchinvoice` or `fetchbip353` for BOLT12 offers and BIP353 addresses.
     * ***invstring***: the address you want to pay e.g. `user@domaster.com` or `LNURL1DP6[..]6C72PP7X`
-    * ***amount_msat***: the amount in msat you intend to pay. Always required for safety checks.
-    * ***message***: an optional message you intend to send to the payee. This is either put in the *comment* field for LNURL based methods or in the *payer_note* for bolt12 based methods.
+    * ***amount_msat***: the amount in msat to pay. Required for LNURL and LN-address lookups.
+    * ***message***: an optional message for the payee. **payany** sends it in the `comment` field for LNURL requests.
 
