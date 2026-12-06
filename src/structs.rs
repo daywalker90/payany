@@ -194,7 +194,6 @@ pub struct LnurlpConfig {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LnurlpCallback {
     pub pr: String,
-    pub routes: Vec<String>,
 }
 
 #[derive(Debug)]
