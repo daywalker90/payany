@@ -99,7 +99,7 @@ pub async fn try_fetch_lnurl(
             lnurlp_config_raw.status_code
         ));
     }
-    log::debug!("lnurl config: {lnurlp_config_raw:?}");
+    log::trace!("lnurl config: {lnurlp_config_raw:?}");
     let lnurlp_config: LnurlpConfig = parse_lnurl_json(
         lnurlp_config_raw.as_bytes(),
         "Not a valid LNURL config response",
