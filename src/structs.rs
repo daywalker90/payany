@@ -134,6 +134,11 @@ impl ParamValue {
 
         match paycmd {
             Paycmd::Pay => {
+                if params.contains_key("invstring") && params.contains_key("bolt11") {
+                    return Err(anyhow!(
+                        "cannot specify both `invstring` and `bolt11` for `pay`"
+                    ));
+                }
                 if !params.contains_key("invstring") && !params.contains_key("bolt11") {
                     return Err(anyhow!(
                         "missing required parameter for `pay`: `invstring`/`bolt11`"

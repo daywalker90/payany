@@ -716,3 +716,33 @@ def test_budget_bare_offer(node_factory, get_plugin):  # noqa: F811
 
     res = l1.rpc.call("xpay", {"invstring": offer2["bolt12"], "amount_msat": 2000})
     assert res["amount_msat"] == 2000
+
+
+def test_pay_both_invstring_and_bolt11_rejected(
+    node_factory,
+    pay_renepay_deprecated,
+    get_plugin,  # noqa: F811
+):
+    opts = [
+        {
+            "plugin": get_plugin,
+            "payany-budget-per": "5 hours",
+            "payany-budget-amount-msat": 100000,
+            "payany-xpay-handle-pay": True,
+            "log-level": "debug",
+        },
+        {"log-level": "debug"},
+    ]
+    if pay_renepay_deprecated:
+        opts[0]["allow-deprecated-apis"] = True
+
+    l1, l2 = node_factory.line_graph(2, wait_for_announce=True, opts=opts)
+
+    small = l2.rpc.call("invoice", [1000, "small", "small"])
+    huge = l2.rpc.call("invoice", [500000, "huge", "huge"])
+
+    with pytest.raises(RpcError, match="cannot specify both `invstring` and `bolt11`"):
+        l1.rpc.call(
+            "pay",
+            {"invstring": small["bolt11"], "bolt11": huge["bolt11"]},
+        )
