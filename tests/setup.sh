@@ -79,8 +79,18 @@ if ! curl -fL --retry 3 --retry-delay 3 "$CLNADDRESS_FILE_URL" -o "$script_dir/$
 fi
 
 
-if ! tar -xzvf "$script_dir/$CLNADDRESS_ARCHIVE" -C "$script_dir"; then
-    echo "Error extracting the contents of $CLNADDRESS_ARCHIVE" >&2
+if [[ $CLNADDRESS_ARCHIVE == *.tar.gz ]]; then
+    if ! tar -xzvf "$script_dir/$CLNADDRESS_ARCHIVE" -C "$script_dir"; then
+        echo "Error extracting the contents of $CLNADDRESS_ARCHIVE" >&2
+        exit 1
+    fi
+elif [[ $CLNADDRESS_ARCHIVE == *.zip ]]; then
+    if ! unzip "$script_dir/$CLNADDRESS_ARCHIVE" -d "$script_dir"; then
+        echo "Error extracting the contents of $CLNADDRESS_ARCHIVE" >&2
+        exit 1
+    fi
+else
+    echo "Unknown archive format or unsupported file extension: $CLNADDRESS_ARCHIVE" >&2
     exit 1
 fi
 
