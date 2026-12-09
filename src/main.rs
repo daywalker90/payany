@@ -37,24 +37,24 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let opt_payany_budget_per = StringConfigOption::new_str_no_default(
         OPT_PAYANY_BUDGET_PER,
-        "rolling time interval for the budget",
+        "Rolling time window for the payment budget",
     )
     .dynamic();
     let opt_payany_budget_amount_msat = IntegerConfigOption::new_i64_no_default(
         OPT_PAYANY_BUDGET_AMOUNT_MSAT,
-        "budget in msat allowed to be spent in time interval",
+        "Maximum amount in msat to spend in the budget window",
     )
     .dynamic();
     let opt_payany_handle_pay = DefaultBooleanConfigOption::new_bool_with_default(
         OPT_PAYANY_HANDLE_PAY,
         false,
-        "payany handles conversion of pay to xpay",
+        "Convert pay commands to xpay",
     )
     .dynamic();
     let opt_payany_strict_lnurl = DefaultBooleanConfigOption::new_bool_with_default(
         OPT_PAYANY_STRICT_LNURL,
         false,
-        "payany adheres strictly to lud-06 and lud-16",
+        "Enforce strict LUD-06 and LUD-16 metadata checks",
     )
     .dynamic();
 
@@ -65,7 +65,7 @@ async fn main() -> Result<(), anyhow::Error> {
         .option(opt_payany_strict_lnurl)
         .rpcmethod_from_builder(
             RpcMethodBuilder::new("payany", payany)
-                .description("fetch invoice for static ln payment method")
+                .description("Fetch an invoice for an LNURL string or Lightning address")
                 .usage("invstring amount_msat [message]"),
         )
         .hook_from_builder(HookBuilder::new("rpc_command", hook_handler).filters(vec![
