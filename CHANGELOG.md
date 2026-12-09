@@ -1,5 +1,47 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- build: raised `rust-version` to `1.95.0`, removed unused `tokio-socks`, and updated dependencies.
+- logging: moved raw LNURL config logs from `debug` to `trace`.
+- docs: updated `README.md` for current BIP353, BOLT12, `.onion` proxy, and `payany` RPC behavior.
+
+### Fixed
+- startup: disabled deprecated `xpay-handle-pay` on CLN v26.12 even when `listconfigs` omits it.
+- startup: kept `payany` running when `xpay` is unavailable.
+- startup: parsed `help` output safely without fragile space splits or string slicing.
+- setconfig: blocked 1-element array calls (`["xpay-handle-pay"]`) and explicit `null` values in `setconfig`.
+- payany-xpay-handle-pay: fixed a panic when converting a BOLT12 `pay` call with `exclude` to `xpay`. `payany` now reads `invoice_payment_hash` and checks for missing layers.
+- uri schemes: stripped URI prefixes (such as `lightning:` and `lno:`) across BOLT12 offer, BIP353, budget, and `payany-xpay-handle-pay` paths.
+- bolt12/bip353: fixed `message` and `payer_note` handling when `payany-xpay-handle-pay` is `true` without a budget.
+- bolt12/bip353: rejected conflicting `message` and `payer_note` arguments when a budget is active.
+- bolt12/bip353: converted numeric `message` values to strings.
+- bolt12/bip353: passed `bip353` to `fetchinvoice` and checked `valid` on decoded offers and invoices.
+- budget: reset the cached `pay_index` when `payany-budget-per` changes so a wider window includes older payments.
+- budget: rejected zero time periods (such as `0s`) for `payany-budget-per`.
+- budget: saved config changes only after `setconfig` succeeds.
+- budget: deduplicated `PENDING` and `COMPLETE` entries from `listsendpays` by `created_index`.
+- budget: used checked arithmetic and returned an error on overflow instead of saturating.
+- budget: avoided panics on old completed payments that lack `completed_at`.
+- budget: rejected invalid decoded invoices.
+- budget: released budget reservations if `pay` to `xpay` conversion fails.
+- budget/payany-xpay-handle-pay: rejected `NaN`, `inf`, and overflowing `maxfeepercent` values instead of returning `0` or `u64::MAX`. Fixed typos in error messages.
+- lnurl/lnaddress: routed `.onion` requests through CLN's `proxy` even when `always-use-proxy` is `false`. Refused `.onion` requests without a proxy instead of using clearnet DNS.
+- lnurl: showed the server `reason` from LUD-06 `ERROR` responses.
+- lnurl: stopped requiring the unused `routes` field in callback responses.
+- lnurl: treated `commentAllowed: 0` as comments disabled per LUD-12.
+- lnurl: checked `valid` and BOLT11 type on decoded callback invoices.
+- lnurl: returned an error instead of `0` when `amount_msat` is missing.
+
+### Security
+- budget: rejected `pay` calls with both `invstring` and `bolt11`. This blocks a budget bypass when `payany-xpay-handle-pay` and a budget are both active.
+- lnaddress: checked usernames and domains to block URL injection and HTTPS-to-HTTP downgrades.
+- lnurl: rejected bare `.onion` hosts without a subdomain.
+- lnurl: checked that the decoded bech32 HRP is exactly `lnurl`.
+- lnurl: limited HTTP responses to 1 MiB and at most 10 redirects.
+- lnurl: checked that the final URL after redirects still follows LUD-01 scheme rules.
+
 ## [0.4.2] - 2026-10-22
 
 ### Changed
