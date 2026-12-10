@@ -190,7 +190,7 @@ pub async fn budget_check(
                 continue;
             }
         }
-        if pp.created_at < pending_deadline {
+        if u64::from(pp.created_at) < pending_deadline {
             continue;
         }
         budget_amount_msat_used =
@@ -215,7 +215,7 @@ pub async fn budget_check(
                 continue;
             }
         }
-        if cp.completed_at.unwrap_or(cp.created_at) < time_window {
+        if u64::from(cp.completed_at.unwrap_or(cp.created_at)) < time_window {
             continue;
         }
         budget_amount_msat_used =

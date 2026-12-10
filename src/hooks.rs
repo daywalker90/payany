@@ -1,44 +1,68 @@
 use anyhow::{Error, anyhow};
 use cln_plugin::Plugin;
-use cln_rpc::RpcError;
-use serde_json::{Map, json};
+use cln_rpc::{
+    hooks::{
+        actions::{
+            RpcCommandAction,
+            RpcCommandReplace,
+            RpcCommandReplaceJsonrpc,
+            RpcCommandResult,
+            RpcCommandReturn,
+            RpcCommandReturnError,
+        },
+        events::RpcCommandEvent,
+    },
+    primitives::JsonObjectOrArray,
+};
+use serde_json::Map;
 
 use crate::{
     budget::budget_check,
     fetch::{resolve_invstring, resolve_offer_invoice},
     parse::convert_pay_to_xpay,
-    structs::{Config, ParamValue, Paycmd, PluginState, RpcCommand, strip_uri_scheme},
+    structs::{Config, Paycmd, PluginState, strip_uri_scheme},
 };
+
+fn continue_action() -> RpcCommandAction {
+    RpcCommandAction {
+        return_: None,
+        replace: None,
+        result: Some(RpcCommandResult::CONTINUE),
+    }
+}
+
+fn error_action(message: String) -> RpcCommandAction {
+    RpcCommandAction {
+        return_: Some(RpcCommandReturn {
+            error: Some(RpcCommandReturnError {
+                code: -32602,
+                message,
+            }),
+            result: None,
+        }),
+        replace: None,
+        result: None,
+    }
+}
 
 pub async fn hook_handler(
     plugin: Plugin<PluginState>,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, Error> {
-    let root: RpcCommand = match serde_json::from_value(args.clone()) {
-        Ok(o) => o,
-        Err(e) => {
-            log::debug!("Could not deserialize rpc_command: {e}");
-            return Ok(json!({"result":"continue"}));
-        }
-    };
-    let mut paycmd = match root.rpc_command.method.as_str() {
+    args: RpcCommandEvent,
+) -> Result<RpcCommandAction, Error> {
+    let mut paycmd = match args.rpc_command.method.as_str() {
         "xpay" => Paycmd::Xpay,
         "pay" => Paycmd::Pay,
         "renepay" => Paycmd::Renepay,
         "setconfig" => {
-            if let Err(e) = check_setconfig(root.rpc_command.params) {
-                return Ok(json!({"return":{"error":json!(RpcError {
-                    code: Some(-32602),
-                    message: e.to_string(),
-                    data: None,
-                })}}));
+            if let Err(e) = check_setconfig(args.rpc_command.params) {
+                return Ok(error_action(e.to_string()));
             }
-            return Ok(json!({"result":"continue"}));
+            return Ok(continue_action());
         }
-        _ => return Ok(json!({"result":"continue"})),
+        _ => return Ok(continue_action()),
     };
 
-    log::debug!("params: {:?}", root.rpc_command.params);
+    log::debug!("params: {:?}", args.rpc_command.params);
 
     let config = plugin.state().config.lock().clone();
 
@@ -49,18 +73,12 @@ pub async fn hook_handler(
     };
     if !args_ready {
         log::debug!("{paycmd:?} not available, passing through");
-        return Ok(json!({"result":"continue"}));
+        return Ok(continue_action());
     }
 
-    let mut params_as_object = match root.rpc_command.params.to_object(paycmd, &config) {
+    let mut params_as_object = match params_to_object(args.rpc_command.params, paycmd, &config) {
         Ok(o) => o,
-        Err(e) => {
-            return Ok(json!({"return":{"error":json!(RpcError {
-                code: Some(-32602),
-                message: e.to_string(),
-                data: None,
-            })}}));
-        }
+        Err(e) => return Ok(error_action(e.to_string())),
     };
     log::debug!("params_obj: {params_as_object:?}");
 
@@ -68,41 +86,23 @@ pub async fn hook_handler(
         Ok(_) => {}
         Err(e) => {
             params_as_object.remove("message");
-            return Ok(json!({"return": {"error":json!(RpcError {
-                code: Some(-32602),
-                message: format!("payany could not fetch invoice: {e}"),
-                data: None,
-            })}}));
+            return Ok(error_action(format!("payany could not fetch invoice: {e}")));
         }
     }
 
     if let Err(e) = resolve_offer_invoice(plugin.clone(), &config, &mut params_as_object).await {
-        return Ok(json!({"return": {"error":json!(RpcError {
-            code: Some(-32602),
-            message: format!("payany could not fetch invoice: {e}"),
-            data: None,
-        })}}));
+        return Ok(error_action(format!("payany could not fetch invoice: {e}")));
     }
 
     if let Err(e) = handle_offer_message(paycmd, &config, &mut params_as_object) {
-        return Ok(json!({"return":{"error":json!(RpcError {
-            code: Some(-32602),
-            message: format!("payany: {e}"),
-            data: None,
-        })}}));
+        return Ok(error_action(format!("payany: {e}")));
     }
     params_as_object.remove("message");
 
     let reserved_payment_hash = match budget_check(plugin.clone(), &params_as_object, paycmd).await
     {
         Ok(hash) => hash,
-        Err(e) => {
-            return Ok(json!({"return": {"error":json!(RpcError {
-                code: Some(-32602),
-                message: format!("payany budget exceeded: {e}"),
-                data: None,
-            })}}));
-        }
+        Err(e) => return Ok(error_action(format!("payany budget exceeded: {e}"))),
     };
 
     if config.xpay_handle_pay && paycmd == Paycmd::Pay {
@@ -110,25 +110,119 @@ pub async fn hook_handler(
             if let Some(hash) = reserved_payment_hash {
                 plugin.state().budget_reserved.lock().remove(&hash);
             }
-            return Ok(json!({"return": {"error":json!(RpcError {
-                code: Some(-32602),
-                message: format!("payany conversion to xpay failed: {e}"),
-                data: None,
-            })}}));
+            return Ok(error_action(format!(
+                "payany conversion to xpay failed: {e}"
+            )));
         }
         paycmd = Paycmd::Xpay;
     }
 
-    let result = json!({"replace": {"jsonrpc":"2.0",
-    "id": root.rpc_command.id,
-    "method":(match paycmd{
-        Paycmd::Pay => "pay",
-        Paycmd::Xpay => "xpay",
-        Paycmd::Renepay=> "renepay"
-    }).to_string(),
-    "params":params_as_object}});
-    log::debug!("{result}");
+    let result = RpcCommandAction {
+        return_: None,
+        replace: Some(RpcCommandReplace {
+            jsonrpc: RpcCommandReplaceJsonrpc::NUM_2_0,
+            id: args.rpc_command.id,
+            method: match paycmd {
+                Paycmd::Pay => "pay",
+                Paycmd::Xpay => "xpay",
+                Paycmd::Renepay => "renepay",
+            }
+            .to_owned(),
+            params: JsonObjectOrArray::Object(params_as_object),
+        }),
+        result: None,
+    };
+    log::debug!("{result:?}");
     Ok(result)
+}
+
+fn params_to_object(
+    raw_params: JsonObjectOrArray,
+    paycmd: Paycmd,
+    config: &Config,
+) -> Result<Map<String, serde_json::Value>, Error> {
+    let params = match raw_params {
+        JsonObjectOrArray::Array(p_arr) => {
+            let mut params = Map::with_capacity(p_arr.len());
+            let expected_args = match paycmd {
+                Paycmd::Pay => {
+                    if p_arr.len() > config.payargs.len() {
+                        return Err(anyhow!("payany: too many arguments for pay"));
+                    }
+                    &config.payargs
+                }
+                Paycmd::Xpay => {
+                    if p_arr.len() > config.xpayargs.len() {
+                        return Err(anyhow!("payany: too many arguments for xpay"));
+                    }
+                    &config.xpayargs
+                }
+                Paycmd::Renepay => {
+                    if p_arr.len() > config.renepayargs.len() {
+                        return Err(anyhow!("payany: too many arguments for renepay"));
+                    }
+                    &config.renepayargs
+                }
+            };
+            for (i, val) in p_arr.into_iter().enumerate() {
+                params.insert(expected_args[i].clone(), val);
+            }
+            params
+        }
+        JsonObjectOrArray::Object(map) => map,
+    };
+
+    for param in params.keys() {
+        match paycmd {
+            Paycmd::Pay => {
+                if !config.payargs.contains(param) && param != "bolt11" {
+                    return Err(anyhow!("unknown `pay` param: {param}"));
+                }
+            }
+            Paycmd::Xpay => {
+                if !config.xpayargs.contains(param) {
+                    return Err(anyhow!("unknown `xpay` param: {param}"));
+                }
+            }
+            Paycmd::Renepay => {
+                if !config.renepayargs.contains(param) {
+                    return Err(anyhow!("unknown `renepay` param: {param}"));
+                }
+            }
+        }
+    }
+
+    match paycmd {
+        Paycmd::Pay => {
+            if params.contains_key("invstring") && params.contains_key("bolt11") {
+                return Err(anyhow!(
+                    "cannot specify both `invstring` and `bolt11` for `pay`"
+                ));
+            }
+            if !params.contains_key("invstring") && !params.contains_key("bolt11") {
+                return Err(anyhow!(
+                    "missing required parameter for `pay`: `invstring`/`bolt11`"
+                ));
+            }
+        }
+        Paycmd::Xpay => {
+            if !params.contains_key(&config.xpayargs[0]) {
+                return Err(anyhow!(
+                    "missing required parameter for `xpay`: {}",
+                    config.xpayargs[0]
+                ));
+            }
+        }
+        Paycmd::Renepay => {
+            if !params.contains_key(&config.renepayargs[0]) {
+                return Err(anyhow!(
+                    "missing required parameter for `renepay`: {}",
+                    config.renepayargs[0]
+                ));
+            }
+        }
+    }
+    Ok(params)
 }
 
 fn handle_offer_message(
@@ -174,11 +268,11 @@ fn handle_offer_message(
     Ok(())
 }
 
-fn check_setconfig(param_val: ParamValue) -> Result<(), anyhow::Error> {
+fn check_setconfig(param_val: JsonObjectOrArray) -> Result<(), anyhow::Error> {
     let config;
-    let mut val = None;
+    let val;
     match param_val {
-        ParamValue::Array(values) => {
+        JsonObjectOrArray::Array(values) => {
             if let Some(f) = values.first() {
                 config = f.as_str().map(std::borrow::ToOwned::to_owned);
             } else {
@@ -186,13 +280,12 @@ fn check_setconfig(param_val: ParamValue) -> Result<(), anyhow::Error> {
             }
             val = values.get(1).cloned();
         }
-        ParamValue::Object(map) => {
+        JsonObjectOrArray::Object(map) => {
             config = map
                 .get("config")
                 .and_then(|s| s.as_str().map(std::borrow::ToOwned::to_owned));
             val = map.get("val").cloned();
         }
-        ParamValue::String(s) => config = Some(s),
     }
     let Some(config) = config else {
         return Ok(());
@@ -220,4 +313,94 @@ fn check_setconfig(param_val: ParamValue) -> Result<(), anyhow::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cln_rpc::primitives::JsonObjectOrArray;
+    use serde_json::{Map, json};
+
+    use super::{check_setconfig, continue_action, error_action, params_to_object};
+    use crate::structs::{Config, Paycmd};
+
+    fn test_config() -> Config {
+        Config {
+            payargs: vec![
+                "invstring".to_owned(),
+                "amount_msat".to_owned(),
+                "message".to_owned(),
+            ],
+            xpayargs: vec![
+                "invstring".to_owned(),
+                "amount_msat".to_owned(),
+                "message".to_owned(),
+            ],
+            renepayargs: vec![
+                "invstring".to_owned(),
+                "amount_msat".to_owned(),
+                "message".to_owned(),
+            ],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn test_hook_action_serialization() {
+        assert_eq!(
+            serde_json::to_value(continue_action()).unwrap(),
+            json!({"result": "continue"})
+        );
+        assert_eq!(
+            serde_json::to_value(error_action("bad params".to_owned())).unwrap(),
+            json!({"return": {"error": {"code": -32602, "message": "bad params"}}})
+        );
+    }
+
+    #[test]
+    fn test_params_to_object() {
+        let cfg = test_config();
+
+        let obj = params_to_object(
+            JsonObjectOrArray::Array(vec![json!("lnbc1test"), json!(1000)]),
+            Paycmd::Xpay,
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(obj.get("invstring"), Some(&json!("lnbc1test")));
+        assert_eq!(obj.get("amount_msat"), Some(&json!(1000)));
+
+        let mut map = Map::new();
+        map.insert("bolt11".to_owned(), json!("lnbc1test"));
+        let obj = params_to_object(JsonObjectOrArray::Object(map), Paycmd::Pay, &cfg).unwrap();
+        assert_eq!(obj.get("bolt11"), Some(&json!("lnbc1test")));
+
+        assert!(params_to_object(JsonObjectOrArray::Array(vec![]), Paycmd::Xpay, &cfg).is_err());
+        assert!(
+            params_to_object(
+                JsonObjectOrArray::Array(vec![json!("a"), json!(1), json!("m"), json!("extra")]),
+                Paycmd::Xpay,
+                &cfg
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_check_setconfig() {
+        assert!(
+            check_setconfig(JsonObjectOrArray::Array(vec![
+                json!("xpay-handle-pay"),
+                json!(true)
+            ]))
+            .is_err()
+        );
+        assert!(check_setconfig(JsonObjectOrArray::Array(vec![json!("xpay-handle-pay")])).is_err());
+        assert!(
+            check_setconfig(JsonObjectOrArray::Array(vec![
+                json!("xpay-handle-pay"),
+                json!(false)
+            ]))
+            .is_ok()
+        );
+    }
 }

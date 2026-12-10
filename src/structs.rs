@@ -1,11 +1,9 @@
 use std::{collections::HashMap, str::FromStr, sync::Arc, time::Instant};
 
-use anyhow::anyhow;
 use bitreq::Proxy;
 use cln_rpc::primitives::Amount;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, json};
 
 pub const URI_SCHEMES: [&str; 3] = ["lightning:", "lno:", "lnurl:"];
 
@@ -56,126 +54,6 @@ pub enum Paycmd {
     Pay,
     Xpay,
     Renepay,
-}
-
-#[derive(Deserialize, Serialize, Debug)]
-pub struct RpcCommand {
-    pub rpc_command: RpcDetails,
-}
-#[derive(Deserialize, Serialize, Debug)]
-pub struct RpcDetails {
-    pub id: serde_json::Value,
-    pub method: String,
-    pub params: ParamValue,
-}
-
-#[derive(Deserialize, Serialize, Debug)]
-#[serde(untagged)]
-pub enum ParamValue {
-    Array(Vec<serde_json::Value>),
-    Object(Map<String, serde_json::Value>),
-    String(String),
-}
-impl ParamValue {
-    pub fn to_object(
-        &self,
-        paycmd: Paycmd,
-        config: &Config,
-    ) -> Result<Map<String, serde_json::Value>, anyhow::Error> {
-        let mut params: Map<String, serde_json::Value> = Map::new();
-        match self {
-            ParamValue::Array(p_arr) => match paycmd {
-                Paycmd::Pay => {
-                    if p_arr.len() > config.payargs.len() {
-                        return Err(anyhow!("payany: too many arguments for pay"));
-                    }
-                    for (i, val) in p_arr.iter().enumerate() {
-                        params.insert(config.payargs[i].clone(), val.clone());
-                    }
-                }
-                Paycmd::Xpay => {
-                    if p_arr.len() > config.xpayargs.len() {
-                        return Err(anyhow!("payany: too many arguments for xpay"));
-                    }
-                    for (i, val) in p_arr.iter().enumerate() {
-                        params.insert(config.xpayargs[i].clone(), val.clone());
-                    }
-                }
-                Paycmd::Renepay => {
-                    if p_arr.len() > config.renepayargs.len() {
-                        return Err(anyhow!("payany: too many arguments for renepay"));
-                    }
-                    for (i, val) in p_arr.iter().enumerate() {
-                        params.insert(config.renepayargs[i].clone(), val.clone());
-                    }
-                }
-            },
-            ParamValue::Object(map) => map.clone_into(&mut params),
-            ParamValue::String(str) => match paycmd {
-                Paycmd::Pay => {
-                    params.insert(config.payargs[0].clone(), json!(str));
-                }
-                Paycmd::Xpay => {
-                    params.insert(config.xpayargs[0].clone(), json!(str));
-                }
-                Paycmd::Renepay => {
-                    params.insert(config.renepayargs[0].clone(), json!(str));
-                }
-            },
-        }
-
-        for param in params.keys() {
-            match paycmd {
-                Paycmd::Pay => {
-                    if !config.payargs.contains(param) && param != "bolt11" {
-                        return Err(anyhow!("unknown `pay` param: {param}"));
-                    }
-                }
-                Paycmd::Xpay => {
-                    if !config.xpayargs.contains(param) {
-                        return Err(anyhow!("unknown `xpay` param: {param}"));
-                    }
-                }
-                Paycmd::Renepay => {
-                    if !config.renepayargs.contains(param) {
-                        return Err(anyhow!("unknown `renepay` param: {param}"));
-                    }
-                }
-            }
-        }
-
-        match paycmd {
-            Paycmd::Pay => {
-                if params.contains_key("invstring") && params.contains_key("bolt11") {
-                    return Err(anyhow!(
-                        "cannot specify both `invstring` and `bolt11` for `pay`"
-                    ));
-                }
-                if !params.contains_key("invstring") && !params.contains_key("bolt11") {
-                    return Err(anyhow!(
-                        "missing required parameter for `pay`: `invstring`/`bolt11`"
-                    ));
-                }
-            }
-            Paycmd::Xpay => {
-                if !params.contains_key(&config.xpayargs[0]) {
-                    return Err(anyhow!(
-                        "missing required parameter for `xpay`: {}",
-                        config.xpayargs[0]
-                    ));
-                }
-            }
-            Paycmd::Renepay => {
-                if !params.contains_key(&config.renepayargs[0]) {
-                    return Err(anyhow!(
-                        "missing required parameter for `renepay`: {}",
-                        config.renepayargs[0]
-                    ));
-                }
-            }
-        }
-        Ok(params)
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
