@@ -1,9 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.3] - 2026-12-10
 
 ### Changed
-- build: raised `rust-version` to `1.95.0`, removed unused `tokio-socks`, and updated dependencies.
+- build: raised `rust-version` to `1.95.0`, removed unused `tokio-socks`, replaced `chrono` with `jiff`, and updated dependencies (including `cln-rpc` 0.8 and `cln-plugin` 0.8).
 - logging: moved raw LNURL config logs from `debug` to `trace`.
 - docs: updated `README.md` for current BIP353, BOLT12, `.onion` proxy, and `payany` RPC behavior.
 
