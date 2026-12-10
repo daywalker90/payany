@@ -68,12 +68,14 @@ async fn main() -> Result<(), anyhow::Error> {
                 .description("Fetch an invoice for an LNURL string or Lightning address")
                 .usage("invstring amount_msat [message]"),
         )
-        .hook_from_builder(HookBuilder::new("rpc_command", hook_handler).filters(vec![
-            HookFilter::Str("xpay".to_owned()),
-            HookFilter::Str("pay".to_owned()),
-            HookFilter::Str("renepay".to_owned()),
-            HookFilter::Str("setconfig".to_owned()),
-        ]))
+        .hook_from_builder(
+            HookBuilder::new_typed("rpc_command", hook_handler).filters(vec![
+                HookFilter::Str("xpay".to_owned()),
+                HookFilter::Str("pay".to_owned()),
+                HookFilter::Str("renepay".to_owned()),
+                HookFilter::Str("setconfig".to_owned()),
+            ]),
+        )
         .setconfig_callback(setconfig_callback)
         .dynamic()
         .configure()

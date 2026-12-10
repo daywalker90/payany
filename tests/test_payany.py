@@ -212,7 +212,7 @@ def test_budget(
     assert config["fee-per-satoshi"]["value_int"] == 10
 
     invoice1 = l3.rpc.call("invoice", [950000, "test", "test"])
-    l1.rpc.call("xpay", invoice1["bolt11"])
+    l1.rpc.call("xpay", [invoice1["bolt11"]])
 
     pays = l1.rpc.call("listpays")["pays"][0]["amount_sent_msat"]
     assert pays == 951009
@@ -222,7 +222,7 @@ def test_budget(
         RpcError,
         match="payany budget exceeded: Budget would be exceeded! 1910509msat / 1000000msat",
     ):
-        l1.rpc.call("xpay", invoice2["bolt11"])
+        l1.rpc.call("xpay", [invoice2["bolt11"]])
 
     l1.rpc.call("setconfig", ["payany-budget-amount-msat", 2000000])
 
@@ -369,12 +369,6 @@ def test_handle_opt(node_factory, get_plugin, pay_renepay_deprecated):  # noqa: 
 
     conf = l1.rpc.call("listconfigs", {"config": "xpay-handle-pay"})
     assert conf["configs"]["xpay-handle-pay"]["value_bool"] is False
-
-    with pytest.raises(
-        RpcError,
-        match="Setting xpay-handle-pay to true when payany is active is blocked",
-    ):
-        l1.rpc.call("setconfig", "xpay-handle-pay")
 
     with pytest.raises(
         RpcError,

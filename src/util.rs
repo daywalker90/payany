@@ -3,8 +3,10 @@ use std::path::Path;
 use anyhow::anyhow;
 use bitreq::Proxy;
 use cln_plugin::ConfiguredPlugin;
-use cln_rpc::{ClnRpc, model::requests::SetconfigRequest};
-use serde_json::json;
+use cln_rpc::{
+    ClnRpc,
+    model::requests::{ListconfigsRequest, SetconfigRequest},
+};
 
 use crate::PluginState;
 
@@ -16,7 +18,12 @@ pub async fn check_handle_option(
     )
     .await?;
     let listconfigs: serde_json::Value = rpc
-        .call_raw("listconfigs", &json!({"config":"xpay-handle-pay"}))
+        .call_raw(
+            "listconfigs",
+            &ListconfigsRequest {
+                config: Some("xpay-handle-pay".to_owned()),
+            },
+        )
         .await?;
     let raw_configs = listconfigs
         .get("configs")
