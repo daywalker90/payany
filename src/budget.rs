@@ -5,7 +5,6 @@ use std::{
 };
 
 use anyhow::anyhow;
-use chrono::Utc;
 use cln_plugin::Plugin;
 use cln_rpc::{
     ClnRpc,
@@ -20,6 +19,7 @@ use cln_rpc::{
         responses::DecodeType,
     },
 };
+use jiff::Timestamp;
 use serde_json::Map;
 
 use crate::{
@@ -54,7 +54,8 @@ pub async fn budget_check(
     let now = Instant::now();
     let budget_amount_msat = config.budget_amount_msat.unwrap().msat();
     let budget_per = config.budget_per.unwrap();
-    let now_stamp = Utc::now().timestamp() as u64;
+    let now_stamp = u64::try_from(Timestamp::now().as_second())
+        .map_err(|_| anyhow!("System clock is before Unix epoch"))?;
     let time_window = now_stamp.saturating_sub(budget_per);
     let pending_deadline = now_stamp.saturating_sub(2_592_000);
     let mut budget_amount_msat_used: u64 = 0;
